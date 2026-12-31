@@ -30,6 +30,24 @@ In order to calculate the particle waveform statistics, do:
     my_config = pysp2.io.read_config(path_to_ini_file)
     waves = pysp2.util.gaussian_fit(waveforms, my_config)
 
+For normalized-derivative analysis, a measured pre-trigger baseline can be
+subtracted before fitting. Select an interval known to be free of particle
+signal; a pre-trigger interval is not automatically signal-free. For example,
+if the first 10 samples have been verified for the events being analyzed:
+
+.. code-block:: python
+
+    corrected = pysp2.util.subtract_pretrigger_baseline(waveforms, num_points=10)
+    waves = pysp2.util.gaussian_fit(corrected, my_config, baseline_to_zero=False)
+    derivative = pysp2.util.central_difference(
+        waves, normalize=True, baseline_to_zero=False
+    )
+
+Pass ``baseline_to_zero=False`` to the normalized-derivative estimation
+functions and ``plot_incident_irradiance`` as well, so they do not subtract the
+waveform minimum again. Baseline subtraction alone does not calibrate the beam
+width or signal-dependent noise parameters.
+
 
 Finally, once these statistics are generated, you can view the waveforms with a simple
 built-in visualization technique. In order to, for example, view the ch0 waveform for
