@@ -21,6 +21,43 @@ Moteki, N., & Kondo, Y. (2008). Method to measure time-dependent scattering cros
 """
 
 
+def subtract_pretrigger_baseline(S: xr.Dataset, num_points: int = 10) -> xr.Dataset:
+    """Subtract each scattering channel's initial-sample mean from each event.
+
+    The caller must verify that the chosen samples are signal-free. The
+    returned dataset is separate from the input.
+
+    Parameters
+    ----------
+    S : xr.Dataset
+        Waveforms with an ``event_index`` dimension and Data_ch0/Data_ch4.
+    num_points : int
+        Number of initial samples used to estimate each event's baseline.
+    """
+    if (isinstance(num_points, bool)
+            or not isinstance(num_points, (int, np.integer))
+            or num_points < 1):
+        raise ValueError("num_points must be a positive integer.")
+
+    out = S.copy(deep=False)
+    for ch in ("Data_ch0", "Data_ch4"):
+        if ch not in S:
+            raise ValueError(f"{ch} not found in dataset.")
+        data = S[ch]
+        sample_dims = [dim for dim in data.dims if dim != "event_index"]
+        if "event_index" not in data.dims or len(sample_dims) != 1:
+            raise ValueError(f"{ch} must have event_index and one sample dimension.")
+        sample_dim = sample_dims[0]
+        if num_points > data.sizes[sample_dim]:
+            raise ValueError(f"num_points exceeds the sample count for {ch}.")
+        baseline_samples = data.isel({sample_dim: slice(0, num_points)})
+        if not bool(np.isfinite(baseline_samples).all()):
+            raise ValueError(f"{ch} contains non-finite baseline samples.")
+        out[ch] = data - baseline_samples.mean(dim=sample_dim, skipna=False)
+        out[ch].attrs = data.attrs.copy()
+    return out
+
+
 def central_difference(S, num_records=None, normalize=True, baseline_to_zero=True):
 
     """ 
@@ -132,7 +169,6 @@ def plot_normalized_derivative(S, ds, record_no, chn=0, plot_scattering_signal=F
                                     dims=['time'])
 
     bins = np.arange(0, 40, 0.4)  # 0 to 39 in steps of 0.4
-    #bins = bins*1e6  # convert to microseconds for plotting
 
     ch_name = f'Data_ch{chn}'
     plt.figure(figsize=(10, 6))
@@ -1072,6 +1108,7 @@ def plot_incident_irradiance(
     h: float = 0.4,
     time_units: str = "us",
     show_fit_window: bool = True,
+    baseline_to_zero: bool = True,
 ):
     """
     Plot normalized derivative S'(t)/S(t), expected I'(t)/I(t), and optionally
@@ -1103,6 +1140,9 @@ def plot_incident_irradiance(
         Time units for the x-axis. Must be either "us" (microseconds) or "s" (seconds).
     show_fit_window : bool, default True
         If True and sigma_ds is provided, shade the fit window region on the plot.
+    baseline_to_zero : bool, default True
+        If False, plot the supplied scattering signal without subtracting its
+        minimum, for example after subtract_pretrigger_baseline().
 
     Returns
     -------
@@ -1219,7 +1259,9 @@ def plot_incident_irradiance(
     # Optional scattering signal overlay + normalized incident irradiance on the right axis.
     if plot_scattering_signal:
         ax2 = ax.twinx()
-        y_scatter_shifted = y_scatter - np.nanmin(y_scatter)
+        y_scatter_shifted = (
+            y_scatter - np.nanmin(y_scatter) if baseline_to_zero else y_scatter
+        )
 
         line3, = ax2.plot(
             t_plot,
@@ -1230,8 +1272,6 @@ def plot_incident_irradiance(
             label=f"{ch_name} (Scattering Signal)",
         )
 
-        # TODO multiplying by the max of the scattering signal will not work
-        #      for evaporative particles
         line4, = ax2.plot(
             t_plot,
             i_norm * np.nanmax(y_scatter_shifted),
@@ -1251,6 +1291,177 @@ def plot_incident_irradiance(
 
     ax.set_title(
         f"Normalized Derivative, Expected I'(t)/I(t), and Scattering Signal - "
+        f"Channel {chn} Record {record_no}",
+        pad=20,
+    )
+
+    return ax
+
+def plot_reconstructed_scattering(
+    S: xr.Dataset,
+    ds: xr.Dataset,
+    record_no: int,
+    chn: int = 0,
+    plot_scattering_signal: bool = True,
+    sigma_ds: Optional[xr.Dataset] = None,
+    tau: Optional[float] = None,
+    sigma: Optional[float] = None,
+    h: float = 0.4,
+    time_units: str = "us",
+    show_fit_window: bool = True,
+    baseline_to_zero: bool = True,
+):
+    """
+    Plot the scattering signal and normalized incident irradiance, against the
+    same bins-based time axis.
+
+    Parameters
+    ----------
+    S : xr.Dataset
+        Dataset containing the scattering signal S(t).
+    ds : xr.Dataset
+        Dataset containing the normalized derivative S'(t)/S(t), used to
+        check the sample count against the scattering signal.
+    record_no : int
+        Event index to plot.
+    chn : int, default 0
+        Channel number (0 or 4) to select the appropriate data variable.
+    plot_scattering_signal : bool, default True
+        If True, plot the scattering signal alongside the normalized irradiance.
+    sigma_ds : xr.Dataset, optional
+        Dataset containing sigma_hat and tau_best for the event. If provided,
+        these values will be used to calculate the normalized irradiance.
+    tau : float, optional
+        Beam center in microseconds. Required unless supplied by sigma_ds.
+    sigma : float, optional
+        Beam width in microseconds. Required unless supplied by sigma_ds.
+    h : float, default 0.4
+        Time bin width in microseconds.
+    time_units : str, default "us"
+        Time units for the x-axis. Must be either "us" (microseconds) or "s" (seconds).
+    show_fit_window : bool, default True
+        If True and sigma_ds is provided, shade the fit window region on the plot.
+    baseline_to_zero : bool, default True
+        If False, plot the supplied scattering signal without subtracting its
+        minimum, for example after subtract_pretrigger_baseline().
+
+    Returns
+    -------
+    axes : matplotlib.axes.Axes
+        The axes object containing the plot.
+    """
+    if chn not in [0, 4]:
+        raise ValueError("Channel number must be 0 or 4.")
+
+    ch_name = f"Data_ch{chn}"
+
+    if ch_name not in S.data_vars:
+        raise ValueError(f"{ch_name!r} not found in S.data_vars.")
+    if ch_name not in ds.data_vars:
+        raise ValueError(f"{ch_name!r} not found in ds.data_vars.")
+
+    derivative = ds[ch_name].isel(event_index=record_no)
+    y_scatter = np.asarray(S[ch_name].isel(event_index=record_no).values, dtype=float)
+
+    n_samples = y_scatter.shape[-1]
+    if derivative.shape[-1] != n_samples:
+        raise ValueError(
+            f"Normalized derivative and scattering signal have different lengths: "
+            f"{derivative.shape[-1]} vs {n_samples}"
+        )
+
+    # Use the same bins convention everywhere.
+    t = np.arange(n_samples, dtype=float) * h
+    if time_units == "us":
+        t_plot = t
+        tau_scale = 1.0
+        x_label = r"Time ($\rm \mu$s)"
+    elif time_units == "s":
+        t_plot = t * 1e-6
+        tau_scale = 1.0e-6
+        x_label = r"Time (s)"
+    else:
+        raise ValueError("time_units must be 'us' or 's'.")
+
+    # Pull tau and sigma from sigma_ds if supplied.
+    if sigma_ds is not None:
+        if tau is None:
+            tau = float(sigma_ds["tau_best"].item())
+        if sigma is None:
+            sigma = float(sigma_ds["sigma_hat"].item())
+
+    if tau is None or sigma is None:
+        raise ValueError("Provide either sigma_ds or both tau and sigma.")
+
+    if not np.isfinite(tau) or not np.isfinite(sigma) or sigma <= 0:
+        raise ValueError(f"Invalid tau/sigma values: tau={tau}, sigma={sigma}")
+
+    tau_plot = tau * tau_scale
+    sigma_plot = sigma * tau_scale
+
+    # Normalized incident irradiance I(t)/I0 from Eq. (1).
+    i_norm = np.exp(-((t_plot - tau_plot) ** 2) / (2.0 * sigma_plot ** 2))
+
+    plt.rcParams["font.family"] = "Times New Roman"
+    plt.rcParams["mathtext.fontset"] = "stix"
+    fig, ax = plt.subplots(figsize=(10, 6))
+
+    ax.set_xlabel(x_label)
+    ax.grid(True, alpha=0.3)
+
+    # Optional fit window shading.
+    if show_fit_window and sigma_ds is not None:
+        fit_start = int(sigma_ds["fit_start"].item())
+        fit_stop = int(sigma_ds["fit_stop"].item())
+
+        fit_start = max(0, min(fit_start, n_samples - 1))
+        fit_stop = max(fit_start + 1, min(fit_stop, n_samples))
+
+        ax.axvspan(
+            t_plot[fit_start],
+            t_plot[fit_stop - 1],
+            color="gray",
+            alpha=0.12,
+            label="Fit window",
+        )
+
+    lines = []
+    if plot_scattering_signal:
+        y_scatter_shifted = (
+            y_scatter - np.nanmin(y_scatter) if baseline_to_zero else y_scatter
+        )
+
+        line, = ax.plot(
+            t_plot,
+            y_scatter_shifted,
+            color="black",
+            linestyle="--",
+            linewidth=1.2,
+            label=f"{ch_name} (Scattering Signal)",
+        )
+        lines.append(line)
+        ax.set_ylabel(
+            "Scattering Signal (baseline shifted)" if baseline_to_zero
+            else "Scattering Signal"
+        )
+        irradiance_ax = ax.twinx()
+    else:
+        irradiance_ax = ax
+
+    line, = irradiance_ax.plot(
+        t_plot,
+        i_norm,
+        color="red",
+        linestyle="--",
+        linewidth=2.0,
+        label=r"Normalized incident irradiance $I(t)/I_0$",
+    )
+    lines.append(line)
+    irradiance_ax.set_ylabel(r"Normalized incident irradiance $I(t)/I_0$")
+    ax.legend(lines, [line.get_label() for line in lines], loc="best", fontsize=10)
+
+    ax.set_title(
+        f"Normalized Incident Irradiance and Scattering Signal - "
         f"Channel {chn} Record {record_no}",
         pad=20,
     )
@@ -1451,7 +1662,7 @@ def plot_scattering_cross_section(
     ax.set_xlabel(x_label)
     ax.set_ylabel(r"$\Delta C_{\mathrm{sca}}$ (m²)")
     ax.grid(True, alpha=0.3)
-    ax.set_ylim(1e-14,1e-11)
+    ax.set_ylim(1e-16,1e-13)
     ax.set_yscale("log")
     ax.set_xlim(t_plot[10], t_plot[-30])
     ax.legend(loc="best", fontsize=10)
