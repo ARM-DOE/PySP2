@@ -125,7 +125,7 @@ def test_plot_incident_irradiance_coated():
         my_sp2b_coated.isel(event_index=slice(0, event_coated + 1)), num_points=10
     )
     my_binary = pysp2.util.gaussian_fit(coated, my_ini_coated, parallel=False, baseline_to_zero=False)
-    dSdt = pysp2.util.central_difference(my_binary, normalize=True, baseline_to_zero=True)
+    dSdt = pysp2.util.central_difference(my_binary, normalize=True, baseline_to_zero=False)
     print("dSdt dimensions:", dSdt.dims)
     p_number = 5
 
@@ -203,7 +203,7 @@ def test_plot_reconstructed_scattering_coated():
         my_sp2b_coated.isel(event_index=slice(0, event_coated + 1)), num_points=10
     )
     my_binary = pysp2.util.gaussian_fit(coated, my_ini_coated, parallel=False, baseline_to_zero=False)
-    dSdt = pysp2.util.central_difference(my_binary, normalize=True, baseline_to_zero=True)
+    dSdt = pysp2.util.central_difference(my_binary, normalize=True, baseline_to_zero=False)
     print("dSdt dimensions:", dSdt.dims)
     p_number = 5
 
@@ -266,7 +266,7 @@ def test_plot_reconstructed_scattering_coated():
         plot_scattering_signal=True,
         sigma_ds=sigma_ds,
         time_units="us",
-        baseline_to_zero=True,
+        baseline_to_zero=False,
     )
 
     fig = ax.figure
@@ -281,7 +281,7 @@ def test_plot_scattering_cross_section_coated():
         my_sp2b_coated.isel(event_index=slice(0, event_coated + 1)), num_points=10
     )
     my_binary = pysp2.util.gaussian_fit(coated, my_ini_coated, parallel=False, baseline_to_zero=False)
-    dSdt = pysp2.util.central_difference(my_binary, normalize=True, baseline_to_zero=True)
+    dSdt = pysp2.util.central_difference(my_binary, normalize=True, baseline_to_zero=False)
     print("dSdt dimensions:", dSdt.dims)
     p_number = 5
 
